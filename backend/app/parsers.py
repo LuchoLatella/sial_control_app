@@ -14,22 +14,38 @@ COLUMNAS_MODELO_LIMPIO = [
 ]
 
 def limpiar_csv_sial(file_bytes: bytes) -> pd.DataFrame:
-    """Reemplaza la macro VBA inicial: limpia el CSV del SIAL y permuta D <-> E."""
-    text_sample = file_bytes[:500].decode("latin1", errors="ignore")
-    skip = 1 if "INCIDENCIAS DEL ROL" in text_sample.splitlines()[0] else 0
-    sep = ";" if ";" in text_sample else ","
+    """Limpia el CSV crudo del SIAL, tolera ';' dentro de Comentario y descarta líneas de pie."""
+    raw_lines = file_bytes.decode("latin1", errors="replace").splitlines()
+    if not raw_lines:
+        raise ValueError("El archivo CSV está vacío.")
 
-    df = pd.read_csv(
-        BytesIO(file_bytes),
-        sep=sep,
-        skiprows=skip,
-        encoding="latin1",
-        dtype=str
-    )
-    df.columns = [c.strip() for c in df.columns]
+    start_idx = 1 if "INCIDENCIAS DEL ROL" in raw_lines[0] else 0
+    sep = ";" if ";" in raw_lines[start_idx] else ","
+
+    headers = [h.strip() for h in raw_lines[start_idx].split(sep)]
+    expected_cols = len(headers)
+
+    cleaned_rows = []
+    for line in raw_lines[start_idx + 1:]:
+        line_stripped = line.strip()
+        if not line_stripped or line_stripped.startswith("Inicio:"):
+            continue
+        parts = line.split(sep)
+        if len(parts) < expected_cols:
+            continue
+        if len(parts) > expected_cols:
+            # Une en 'Comentario' (última columna) cualquier ';' interno del texto
+            head = parts[:expected_cols - 1]
+            tail = ";".join(parts[expected_cols - 1:]).rstrip(";")
+            parts = head + [tail]
+        cleaned_rows.append(parts)
+
+    df = pd.DataFrame(cleaned_rows, columns=headers)
 
     df["Id RH"] = df["Id RH"].fillna("").str.lstrip("'").str.strip()
     df["CUIL"] = df["CUIL"].fillna("").str.strip()
+    df = df[df["CUIL"].str.match(r"^\d{2}-\d{8}-\d$", na=False)].copy()
+
     df["Rol"] = pd.to_numeric(df["Rol"], errors="coerce").fillna(1).astype(int)
     df["CR"] = pd.to_numeric(df["CR"], errors="coerce").fillna(0).astype(int)
     df["ID Sinónimo"] = pd.to_numeric(df["ID Sinónimo"], errors="coerce").fillna(0).astype("int64")
@@ -49,7 +65,7 @@ def limpiar_csv_sial(file_bytes: bytes) -> pd.DataFrame:
     if "Comentario" not in df.columns:
         df["Comentario"] = ""
     else:
-        df["Comentario"] = df["Comentario"].fillna("")
+        df["Comentario"] = df["Comentario"].fillna("").str.strip()
 
     for col in COLUMNAS_MODELO_LIMPIO:
         if col not in df.columns:
