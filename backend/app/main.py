@@ -21,7 +21,7 @@ from app.parsers import limpiar_csv_sial, parsear_respaldatoria_excel, COLUMNAS_
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://sial_admin:SialControl2026!@db:5432/sial_control")
 JWT_SECRET = os.getenv("JWT_SECRET", "ClaveSecretaSial2026CambiarEnProd")
 
-app = FastAPI(title="SIAL Control & Cruce de Expedientes API", version="1.1.0")
+app = FastAPI(title="SIAL Control & Cruce de Expedientes API", version="1.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -80,6 +80,15 @@ class ExcluidoCreate(BaseModel):
 
 
 class IncidenciaUpdate(BaseModel):
+    formulario_control: Optional[str] = None
+    estado_revision: Optional[str] = None
+    comentario: Optional[str] = None
+
+
+class IncidenciaMasivaUpdate(BaseModel):
+    periodo: str
+    tipo_corte: Optional[str] = None
+    expediente: str
     formulario_control: Optional[str] = None
     estado_revision: Optional[str] = None
     comentario: Optional[str] = None
@@ -242,6 +251,7 @@ def listar_incidencias(
     expediente: Optional[str] = None,
     concepto: Optional[str] = None,
     formulario_control: Optional[str] = None,
+    estado_revision: Optional[str] = None,
     limit: int = Query(100, le=1000),
     offset: int = 0,
     user=Depends(get_current_user)
@@ -266,6 +276,9 @@ def listar_incidencias(
     if formulario_control:
         filtros.append("s.formulario_control = %s")
         params.append(formulario_control)
+    if estado_revision:
+        filtros.append("s.estado_revision = %s")
+        params.append(estado_revision)
 
     where_sql = " AND ".join(filtros)
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -281,6 +294,51 @@ def listar_incidencias(
             LIMIT %s OFFSET %s
         """, params + [limit, offset])
         return {"total": total, "items": cur.fetchall()}
+
+
+@app.patch("/api/sial/incidencias/masivo")
+def actualizar_incidencias_masivo(body: IncidenciaMasivaUpdate, user=Depends(get_current_user)):
+    """Marca en bloque todas las incidencias asociadas a una Doc. Respaldatoria en el período."""
+    exp_limpio = body.expediente.strip()
+    if len(exp_limpio) < 4:
+        raise HTTPException(status_code=400, detail="Ingresá al menos 4 caracteres del número de expediente o doc. respaldatoria.")
+
+    num_central = exp_limpio.split("-")[2] if "-" in exp_limpio and len(exp_limpio.split("-")) > 2 else exp_limpio
+
+    filtros = [
+        "l.periodo = %s",
+        "(s.id_doc_respaldatoria ILIKE %s OR REPLACE(COALESCE(s.id_doc_respaldatoria, ''), '/', '-') ILIKE %s)"
+    ]
+    params = [
+        body.formulario_control or None,
+        body.estado_revision or None,
+        body.comentario if body.comentario not in (None, "") else None,
+        user["id_usuario"],
+        body.periodo,
+        f"%{exp_limpio}%",
+        f"%{num_central}%"
+    ]
+
+    if body.tipo_corte:
+        filtros.append("l.tipo_corte = %s")
+        params.append(body.tipo_corte)
+
+    where_sql = " AND ".join(filtros)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"""
+            UPDATE incidencias_sial AS s
+            SET formulario_control = COALESCE(%s, s.formulario_control),
+                estado_revision = COALESCE(%s, s.estado_revision),
+                comentario = COALESCE(%s, s.comentario),
+                id_usuario_revision = %s,
+                fecha_revision = CURRENT_TIMESTAMP
+            FROM lotes_liquidacion AS l
+            WHERE s.id_lote = l.id_lote AND {where_sql}
+        """, params)
+        actualizados = cur.rowcount
+        conn.commit()
+
+    return {"actualizados": actualizados, "expediente": exp_limpio}
 
 
 @app.patch("/api/sial/incidencias/{id_registro}")
