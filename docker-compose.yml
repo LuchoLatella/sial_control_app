@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: sial_control_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sial_control
+      POSTGRES_USER: sial_admin
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-SialControl2026!}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata_sial:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sial_admin -d sial_control"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    container_name: sial_control_api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://sial_admin:${DB_PASSWORD:-SialControl2026!}@db:5432/sial_control
+      JWT_SECRET: ${JWT_SECRET:-ClaveSecretaSial2026CambiarEnProd}
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build: ./frontend
+    container_name: sial_control_web
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+
+volumes:
+  pgdata_sial:

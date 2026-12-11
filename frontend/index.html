@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control de Liquidaciones SIAL & Expedientes</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen">
+  <!-- LOGIN MODAL -->
+  <div id="loginView" class="flex items-center justify-center min-h-screen">
+    <div class="bg-white p-8 rounded-xl shadow-md w-full max-w-md border border-slate-200">
+      <h1 class="text-xl font-bold text-slate-900 mb-1">SIAL Meta 4 — Control Operativo</h1>
+      <p class="text-sm text-slate-500 mb-6">Ingresá con tu usuario para gestionar lotes y cruces</p>
+      <form id="loginForm" class="space-y-4">
+        <div>
+          <label class="block text-sm font-medium mb-1">Usuario</label>
+          <input id="loginUser" type="text" value="admin" required class="w-full border rounded-lg px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium mb-1">Contraseña</label>
+          <input id="loginPass" type="password" value="admin2026" required class="w-full border rounded-lg px-3 py-2 text-sm" />
+        </div>
+        <p id="loginError" class="text-red-600 text-xs hidden"></p>
+        <button type="submit" class="w-full bg-blue-700 hover:bg-blue-800 text-white font-medium py-2 rounded-lg text-sm">
+          Iniciar Sesión
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="appView" class="hidden">
+    <header class="bg-slate-900 text-white px-6 py-3 flex justify-between items-center shadow">
+      <div class="flex items-center gap-4">
+        <span class="font-bold tracking-wide">SIAL Control & Auditoría</span>
+        <nav class="flex gap-2 text-sm">
+          <button onclick="showTab('cargas')" class="tab-btn px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700">1. Cargas (CSV / Exp.)</button>
+          <button onclick="showTab('formulario')" class="tab-btn px-3 py-1.5 rounded hover:bg-slate-700">2. Formulario Online</button>
+          <button onclick="showTab('cruces')" class="tab-btn px-3 py-1.5 rounded hover:bg-slate-700">3. Cruces SIAL vs Exp.</button>
+          <button onclick="showTab('usuarios')" id="navUsuarios" class="tab-btn px-3 py-1.5 rounded hover:bg-slate-700">Usuarios</button>
+        </nav>
+      </div>
+      <div class="flex items-center gap-3 text-xs">
+        <span id="userBadge" class="bg-slate-800 px-3 py-1 rounded-full"></span>
+        <button onclick="logout()" class="text-slate-300 hover:text-white underline">Salir</button>
+      </div>
+    </header>
+
+    <main class="max-w-7xl mx-auto p-6">
+      <!-- TAB 1: CARGAS -->
+      <section id="tab-cargas" class="tab-panel space-y-6">
+        <div class="grid md:grid-cols-2 gap-6">
+          <!-- Subir CSV SIAL -->
+          <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+            <h2 class="font-bold text-base mb-1">Importar Salida Cruda SIAL (.csv)</h2>
+            <p class="text-xs text-slate-500 mb-4">Limpia automáticamente columnas sobrantes, permuta D↔E y guarda el lote en PostgreSQL.</p>
+            <form id="formSial" class="space-y-3">
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-medium mb-1">Período (YYYY-MM)</label>
+                  <input id="sialPeriodo" type="month" value="2026-12" required class="w-full border rounded px-2.5 py-1.5 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium mb-1">Corte de Liquidación</label>
+                  <select id="sialCorte" class="w-full border rounded px-2.5 py-1.5 text-sm">
+                    <option value="DIA_08">Día 08 (Chica)</option>
+                    <option value="DIA_15">Día 15 (Chica)</option>
+                    <option value="DIA_26" selected>Día 26 (Masiva ~45.000 filas)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-medium mb-1">Archivo CSV del SIAL</label>
+                <input id="sialFile" type="file" accept=".csv,.txt" required class="w-full text-xs border rounded p-1.5" />
+              </div>
+              <label class="flex items-center gap-2 text-xs text-slate-600">
+                <input id="sialReplace" type="checkbox" /> Reemplazar si ya existe una carga para ese período y corte
+              </label>
+              <button type="submit" class="bg-blue-700 hover:bg-blue-800 text-white text-sm px-4 py-2 rounded-lg font-medium">
+                Procesar y Guardar Lote SIAL
+              </button>
+              <div id="sialStatus" class="text-xs mt-2"></div>
+            </form>
+          </div>
+
+          <!-- Subir Expediente -->
+          <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+            <h2 class="font-bold text-base mb-1">Importar Respaldatoria / Expediente (.xlsx)</h2>
+            <p class="text-xs text-slate-500 mb-4">Detecta automáticamente formato Salud (3 col.) o Administrativos / Anexo 1 GDE (5 col.).</p>
+            <form id="formExp" class="space-y-3">
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-medium mb-1">Período (YYYY-MM)</label>
+                  <input id="expPeriodo" type="month" value="2026-12" required class="w-full border rounded px-2.5 py-1.5 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium mb-1">N° Expediente (Opcional si Anexo 1)</label>
+                  <input id="expNum" type="text" placeholder="EX-2026-08039151- -GCABA-APRA" class="w-full border rounded px-2.5 py-1.5 text-sm" />
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-medium mb-1">Archivo Excel del Expediente</label>
+                <input id="expFile" type="file" accept=".xlsx" required class="w-full text-xs border rounded p-1.5" />
+              </div>
+              <button type="submit" class="bg-emerald-700 hover:bg-emerald-800 text-white text-sm px-4 py-2 rounded-lg font-medium">
+                Cargar Respaldatoria
+              </button>
+              <div id="expStatus" class="text-xs mt-2"></div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Historial de Lotes -->
+        <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+          <div class="flex justify-between items-center mb-3">
+            <h3 class="font-bold text-sm">Lotes SIAL Almacenados en Servidor</h3>
+            <button onclick="cargarLotes()" class="text-xs text-blue-700 hover:underline">Actualizar</button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left border-collapse">
+              <thead class="bg-slate-100 text-slate-700">
+                <tr>
+                  <th class="p-2 border">Período</th>
+                  <th class="p-2 border">Corte</th>
+                  <th class="p-2 border">Archivo</th>
+                  <th class="p-2 border">Filas</th>
+                  <th class="p-2 border">Cargado por</th>
+                  <th class="p-2 border">Fecha</th>
+                  <th class="p-2 border">Exportar Limpio</th>
+                </tr>
+              </thead>
+              <tbody id="tablaLotes"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: FORMULARIO ONLINE -->
+      <section id="tab-formulario" class="tab-panel hidden space-y-4">
+        <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex flex-wrap gap-3 items-end">
+          <div>
+            <label class="block text-xs font-medium mb-1">Período</label>
+            <input id="fPeriodo" type="month" value="2026-12" class="border rounded px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium mb-1">Corte</label>
+            <select id="fCorte" class="border rounded px-2.5 py-1.5 text-xs">
+              <option value="">Todos</option>
+              <option value="DIA_08">Día 08</option>
+              <option value="DIA_15">Día 15</option>
+              <option value="DIA_26">Día 26</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium mb-1">CUIL</label>
+            <input id="fCuil" type="text" placeholder="20-..." class="border rounded px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium mb-1">Expediente / Doc.</label>
+            <input id="fExp" type="text" placeholder="EX/..." class="border rounded px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium mb-1">Punto Control</label>
+            <select id="fPunto" class="border rounded px-2.5 py-1.5 text-xs">
+              <option value="">Todos</option>
+              <option value="Salida">Salida</option>
+              <option value="Planta">Planta</option>
+              <option value="Báscula">Báscula</option>
+            </select>
+          </div>
+          <button onclick="buscarIncidencias()" class="bg-blue-700 text-white text-xs px-4 py-2 rounded-lg font-medium">Filtrar</button>
+        </div>
+
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
+          <div class="p-3 border-b text-xs text-slate-600 flex justify-between">
+            <span id="incTotalLabel">Mostrando 0 registros</span>
+          </div>
+          <table class="w-full text-xs text-left border-collapse">
+            <thead class="bg-slate-100 text-slate-700">
+              <tr>
+                <th class="p-2 border">Id RH</th>
+                <th class="p-2 border">CUIL</th>
+                <th class="p-2 border">Nombre</th>
+                <th class="p-2 border">Concepto</th>
+                <th class="p-2 border">Valor</th>
+                <th class="p-2 border">Doc. Respaldatoria</th>
+                <th class="p-2 border">Punto Control</th>
+                <th class="p-2 border">Estado</th>
+                <th class="p-2 border">Comentario</th>
+              </tr>
+            </thead>
+            <tbody id="tablaIncidencias"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 3: CRUCES -->
+      <section id="tab-cruces" class="tab-panel hidden space-y-4">
+        <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex flex-wrap gap-3 items-end">
+          <div>
+            <label class="block text-xs font-medium mb-1">Período</label>
+            <input id="cPeriodo" type="month" value="2026-12" class="border rounded px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium mb-1">N° Expediente (para filtrar o exportar)</label>
+            <input id="cExp" type="text" placeholder="08039151" class="border rounded px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium mb-1">Resultado del Cruce</label>
+            <select id="cEstado" class="border rounded px-2.5 py-1.5 text-xs">
+              <option value="">Todos</option>
+              <option value="COINCIDE EXACTO">COINCIDE EXACTO</option>
+              <option value="DIFERENCIA DE VALOR">DIFERENCIA DE VALOR</option>
+              <option value="EN SIAL / FALTA EN EXPEDIENTE">EN SIAL / FALTA EN EXPEDIENTE</option>
+              <option value="EN EXPEDIENTE / FALTA EN SIAL">EN EXPEDIENTE / FALTA EN SIAL</option>
+            </select>
+          </div>
+          <button onclick="ejecutarCruce()" class="bg-blue-700 text-white text-xs px-4 py-2 rounded-lg font-medium">Consultar Cruce</button>
+          <button onclick="descargarExcelCruce()" class="bg-emerald-700 text-white text-xs px-4 py-2 rounded-lg font-medium">
+            Descargar Excel con Fórmulas (carga + respaldatoria)
+          </button>
+        </div>
+
+        <div id="cruceResumen" class="grid grid-cols-2 md:grid-cols-4 gap-3"></div>
+
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
+          <table class="w-full text-xs text-left border-collapse">
+            <thead class="bg-slate-100 text-slate-700">
+              <tr>
+                <th class="p-2 border">Estado Cruce</th>
+                <th class="p-2 border">CUIL</th>
+                <th class="p-2 border">Nombre</th>
+                <th class="p-2 border">Expediente</th>
+                <th class="p-2 border text-right">Valor SIAL</th>
+                <th class="p-2 border text-right">Valor Exp.</th>
+                <th class="p-2 border text-right">Diferencia</th>
+              </tr>
+            </thead>
+            <tbody id="tablaCruces"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 4: USUARIOS -->
+      <section id="tab-usuarios" class="tab-panel hidden space-y-4">
+        <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 max-w-xl">
+          <h3 class="font-bold text-sm mb-3">Crear Nuevo Usuario</h3>
+          <form id="formUsuario" class="space-y-3">
+            <input id="uNombre" type="text" placeholder="Nombre y Apellido" required class="w-full border rounded px-3 py-1.5 text-xs" />
+            <input id="uLogin" type="text" placeholder="Usuario de acceso" required class="w-full border rounded px-3 py-1.5 text-xs" />
+            <input id="uPass" type="password" placeholder="Contraseña" required class="w-full border rounded px-3 py-1.5 text-xs" />
+            <select id="uRol" class="w-full border rounded px-3 py-1.5 text-xs">
+              <option value="Operador">Operador</option>
+              <option value="Supervisor">Supervisor</option>
+              <option value="Administrador">Administrador</option>
+            </select>
+            <button type="submit" class="bg-blue-700 text-white text-xs px-4 py-2 rounded-lg">Crear Usuario</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    let token = localStorage.getItem("sial_token");
+    let currentUser = JSON.parse(localStorage.getItem("sial_user") || "null");
+
+    function init() {
+      if (token && currentUser) {
+        document.getElementById("loginView").classList.add("hidden");
+        document.getElementById("appView").classList.remove("hidden");
+        document.getElementById("userBadge").textContent = `${currentUser.nombre_completo} (${currentUser.rol})`;
+        if (currentUser.rol !== "Administrador") document.getElementById("navUsuarios").classList.add("hidden");
+        cargarLotes();
+      }
+    }
+
+    document.getElementById("loginForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          usuario_login: document.getElementById("loginUser").value,
+          password: document.getElementById("loginPass").value
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const err = document.getElementById("loginError");
+        err.textContent = data.detail || "Error de acceso";
+        err.classList.remove("hidden");
+        return;
+      }
+      token = data.access_token;
+      currentUser = data.user;
+      localStorage.setItem("sial_token", token);
+      localStorage.setItem("sial_user", JSON.stringify(currentUser));
+      init();
+    };
+
+    function logout() {
+      localStorage.clear();
+      location.reload();
+    }
+
+    function showTab(name) {
+      document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+      document.getElementById("tab-" + name).classList.remove("hidden");
+      if (name === "formulario") buscarIncidencias();
+    }
+
+    async function apiFetch(url, opts = {}) {
+      opts.headers = { ...(opts.headers || {}), Authorization: "Bearer " + token };
+      const res = await fetch(url, opts);
+      if (res.status === 401) logout();
+      return res;
+    }
+
+    document.getElementById("formSial").onsubmit = async (e) => {
+      e.preventDefault();
+      const st = document.getElementById("sialStatus");
+      st.textContent = "Procesando y limpiando CSV...";
+      const fd = new FormData();
+      fd.append("periodo", document.getElementById("sialPeriodo").value);
+      fd.append("tipo_corte", document.getElementById("sialCorte").value);
+      fd.append("reemplazar_existente", document.getElementById("sialReplace").checked);
+      fd.append("archivo", document.getElementById("sialFile").files[0]);
+
+      const res = await apiFetch("/api/sial/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      st.textContent = res.ok ? `OK: ${data.filas_importadas} filas importadas.` : `Error: ${data.detail}`;
+      st.className = res.ok ? "text-xs text-emerald-700 font-medium" : "text-xs text-red-600 font-medium";
+      if (res.ok) cargarLotes();
+    };
+
+    document.getElementById("formExp").onsubmit = async (e) => {
+      e.preventDefault();
+      const st = document.getElementById("expStatus");
+      st.textContent = "Analizando Excel...";
+      const fd = new FormData();
+      fd.append("periodo", document.getElementById("expPeriodo").value);
+      fd.append("numero_expediente", document.getElementById("expNum").value);
+      fd.append("archivo", document.getElementById("expFile").files[0]);
+
+      const res = await apiFetch("/api/expedientes/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      st.textContent = res.ok
+        ? `OK [${data.formato_detectado}]: ${data.agentes_cargados} agentes en ${data.numero_expediente}`
+        : `Error: ${data.detail}`;
+      st.className = res.ok ? "text-xs text-emerald-700 font-medium" : "text-xs text-red-600 font-medium";
+    };
+
+    async function cargarLotes() {
+      const res = await apiFetch("/api/sial/lotes");
+      const lotes = await res.json();
+      document.getElementById("tablaLotes").innerHTML = lotes.map(l => `
+        <tr class="hover:bg-slate-50">
+          <td class="p-2 border font-medium">${l.periodo}</td>
+          <td class="p-2 border">${l.tipo_corte}</td>
+          <td class="p-2 border">${l.nombre_archivo}</td>
+          <td class="p-2 border">${l.total_filas.toLocaleString()}</td>
+          <td class="p-2 border">${l.usuario_carga}</td>
+          <td class="p-2 border">${new Date(l.fecha_carga).toLocaleString()}</td>
+          <td class="p-2 border">
+            <button onclick="descargarLimpio('${l.periodo}','${l.tipo_corte}')" class="text-blue-700 underline">Descargar .xlsx</button>
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function descargarLimpio(periodo, corte) {
+      const res = await apiFetch(`/api/exportar/modelo-limpio?periodo=${periodo}&tipo_corte=${corte}`);
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `SIAL_Limpio_${periodo}_${corte}.xlsx`;
+      a.click();
+    }
+
+    async function buscarIncidencias() {
+      const q = new URLSearchParams({
+        periodo: document.getElementById("fPeriodo").value,
+        tipo_corte: document.getElementById("fCorte").value,
+        cuil: document.getElementById("fCuil").value,
+        expediente: document.getElementById("fExp").value,
+        formulario_control: document.getElementById("fPunto").value,
+        limit: 100
+      });
+      const res = await apiFetch("/api/sial/incidencias?" + q.toString());
+      const data = await res.json();
+      document.getElementById("incTotalLabel").textContent = `Total encontrado: ${data.total.toLocaleString()} filas (mostrando primeras 100)`;
+      document.getElementById("tablaIncidencias").innerHTML = data.items.map(r => `
+        <tr class="hover:bg-slate-50">
+          <td class="p-2 border">${r.id_rh}</td>
+          <td class="p-2 border font-mono">${r.cuil}</td>
+          <td class="p-2 border">${r.nombre}</td>
+          <td class="p-2 border">${r.concepto_nomina}</td>
+          <td class="p-2 border text-right">${r.valor}</td>
+          <td class="p-2 border">${r.id_doc_respaldatoria || ""}</td>
+          <td class="p-2 border">
+            <select onchange="guardarFila(${r.id_registro}, this.value, null, null)" class="border rounded px-1 py-0.5">
+              <option value="" ${!r.formulario_control ? "selected" : ""}>-</option>
+              <option value="Salida" ${r.formulario_control === "Salida" ? "selected" : ""}>Salida</option>
+              <option value="Planta" ${r.formulario_control === "Planta" ? "selected" : ""}>Planta</option>
+              <option value="Báscula" ${r.formulario_control === "Báscula" ? "selected" : ""}>Báscula</option>
+            </select>
+          </td>
+          <td class="p-2 border">
+            <select onchange="guardarFila(${r.id_registro}, null, this.value, null)" class="border rounded px-1 py-0.5">
+              <option value="Pendiente" ${r.estado_revision === "Pendiente" ? "selected" : ""}>Pendiente</option>
+              <option value="Verificado" ${r.estado_revision === "Verificado" ? "selected" : ""}>Verificado</option>
+              <option value="Observado" ${r.estado_revision === "Observado" ? "selected" : ""}>Observado</option>
+            </select>
+          </td>
+          <td class="p-2 border">
+            <input type="text" value="${(r.comentario || "").replace(/"/g, "&quot;")}"
+              onblur="guardarFila(${r.id_registro}, null, null, this.value)"
+              class="border rounded px-1.5 py-0.5 w-44" />
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function guardarFila(id, punto, estado, comentario) {
+      const payload = {};
+      if (punto !== null) payload.formulario_control = punto;
+      if (estado !== null) payload.estado_revision = estado;
+      if (comentario !== null) payload.comentario = comentario;
+      await apiFetch(`/api/sial/incidencias/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    }
+
+    async function ejecutarCruce() {
+      const q = new URLSearchParams({
+        periodo: document.getElementById("cPeriodo").value,
+        expediente: document.getElementById("cExp").value,
+        estado_cruce: document.getElementById("cEstado").value
+      });
+      const res = await apiFetch("/api/cruces?" + q.toString());
+      const data = await res.json();
+
+      const badges = {
+        "COINCIDE EXACTO": "bg-emerald-50 border-emerald-200 text-emerald-800",
+        "DIFERENCIA DE VALOR": "bg-amber-50 border-amber-200 text-amber-800",
+        "EN SIAL / FALTA EN EXPEDIENTE": "bg-rose-50 border-rose-200 text-rose-800",
+        "EN EXPEDIENTE / FALTA EN SIAL": "bg-purple-50 border-purple-200 text-purple-800"
+      };
+
+      document.getElementById("cruceResumen").innerHTML = Object.entries(data.resumen).map(([k, v]) => `
+        <div class="p-3 rounded-lg border ${badges[k] || "bg-white"}">
+          <div class="text-xs font-semibold">${k}</div>
+          <div class="text-xl font-bold">${v}</div>
+        </div>
+      `).join("");
+
+      document.getElementById("tablaCruces").innerHTML = data.items.map(r => `
+        <tr class="hover:bg-slate-50">
+          <td class="p-2 border font-semibold">${r.estado_cruce}</td>
+          <td class="p-2 border font-mono">${r.cuil}</td>
+          <td class="p-2 border">${r.nombre}</td>
+          <td class="p-2 border">${r.expediente_sial || r.expediente_respaldo || ""}</td>
+          <td class="p-2 border text-right">${r.valor_sial ?? "-"}</td>
+          <td class="p-2 border text-right">${r.valor_expediente ?? "-"}</td>
+          <td class="p-2 border text-right font-bold ${r.diferencia != 0 ? "text-red-600" : ""}">${r.diferencia}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function descargarExcelCruce() {
+      const periodo = document.getElementById("cPeriodo").value;
+      const exp = document.getElementById("cExp").value;
+      if (!exp) { alert("Ingresá un número de expediente para generar el Excel cruzado."); return; }
+      const res = await apiFetch(`/api/exportar/cruce-excel?periodo=${periodo}&expediente=${encodeURIComponent(exp)}`);
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `Cruce_${exp}_${periodo}.xlsx`;
+      a.click();
+    }
+
+    document.getElementById("formUsuario").onsubmit = async (e) => {
+      e.preventDefault();
+      const res = await apiFetch("/api/usuarios", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nombre_completo: document.getElementById("uNombre").value,
+          usuario_login: document.getElementById("uLogin").value,
+          password: document.getElementById("uPass").value,
+          rol: document.getElementById("uRol").value
+        })
+      });
+      alert(res.ok ? "Usuario creado correctamente" : "Error al crear usuario");
+    };
+
+    init();
+  </script>
+</body>
+</html>
