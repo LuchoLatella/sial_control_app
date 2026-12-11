@@ -53,7 +53,7 @@
         <div class="grid md:grid-cols-2 gap-6">
           <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <h2 class="font-bold text-base mb-1">Importar Salida Cruda SIAL (.csv)</h2>
-            <p class="text-xs text-slate-500 mb-4">Limpia automáticamente columnas sobrantes, excluye usuarios externos, permuta D↔E y guarda el lote.</p>
+            <p class="text-xs text-slate-500 mb-4">Al actualizar un lote existente, conserva automáticamente tus estados (Verificado/Observado), puntos de control y comentarios previos.</p>
             <form id="formSial" class="space-y-3">
               <div class="grid grid-cols-2 gap-3">
                 <div>
@@ -74,7 +74,7 @@
                 <input id="sialFile" type="file" accept=".csv,.txt" required class="w-full text-xs border rounded p-1.5" />
               </div>
               <label class="flex items-center gap-2 text-xs text-slate-600">
-                <input id="sialReplace" type="checkbox" /> Reemplazar si ya existe una carga para ese período y corte
+                <input id="sialReplace" type="checkbox" /> Actualizar si ya existe carga (conserva revisiones previas)
               </label>
               <button type="submit" class="bg-blue-700 hover:bg-blue-800 text-white text-sm px-4 py-2 rounded-lg font-medium">
                 Procesar y Guardar Lote SIAL
@@ -109,6 +109,7 @@
           </div>
         </div>
 
+        <!-- Historial de Lotes SIAL -->
         <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
           <div class="flex justify-between items-center mb-3">
             <h3 class="font-bold text-sm">Lotes SIAL Almacenados en Servidor</h3>
@@ -122,12 +123,39 @@
                   <th class="p-2 border">Corte</th>
                   <th class="p-2 border">Archivo</th>
                   <th class="p-2 border">Filas</th>
+                  <th class="p-2 border">Avance Revisión</th>
                   <th class="p-2 border">Cargado por</th>
                   <th class="p-2 border">Fecha</th>
                   <th class="p-2 border">Exportar Limpio</th>
+                  <th class="p-2 border text-center">Gestión</th>
                 </tr>
               </thead>
               <tbody id="tablaLotes"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Historial de Expedientes Respaldatorios -->
+        <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+          <div class="flex justify-between items-center mb-3">
+            <h3 class="font-bold text-sm">Expedientes / Respaldatorias Cargadas</h3>
+            <button onclick="cargarExpedientes()" class="text-xs text-blue-700 hover:underline">Actualizar</button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left border-collapse">
+              <thead class="bg-slate-100 text-slate-700">
+                <tr>
+                  <th class="p-2 border">Período</th>
+                  <th class="p-2 border">N° Expediente</th>
+                  <th class="p-2 border">Formato</th>
+                  <th class="p-2 border">Repartición</th>
+                  <th class="p-2 border text-right">Agentes</th>
+                  <th class="p-2 border text-right">Total Valor</th>
+                  <th class="p-2 border">Fecha</th>
+                  <th class="p-2 border text-center">Gestión</th>
+                </tr>
+              </thead>
+              <tbody id="tablaExpedientes"></tbody>
             </table>
           </div>
         </div>
@@ -135,7 +163,6 @@
 
       <!-- TAB 2: FORMULARIO ONLINE -->
       <section id="tab-formulario" class="tab-panel hidden space-y-4">
-        <!-- Filtros de búsqueda -->
         <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex flex-wrap gap-3 items-end">
           <div>
             <label class="block text-xs font-medium mb-1">Período</label>
@@ -181,7 +208,6 @@
           </button>
         </div>
 
-        <!-- Barra de Acción Masiva por Doc. Respaldatoria -->
         <div class="bg-emerald-50 p-4 rounded-xl border border-emerald-200 flex flex-wrap gap-3 items-end">
           <div>
             <label class="block text-xs font-semibold text-emerald-900 mb-1">
@@ -323,6 +349,7 @@
         document.getElementById("userBadge").textContent = `${currentUser.nombre_completo} (${currentUser.rol})`;
         if (currentUser.rol !== "Administrador") document.getElementById("navUsuarios").classList.add("hidden");
         cargarLotes();
+        cargarExpedientes();
       }
     }
 
@@ -359,6 +386,7 @@
       document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
       document.getElementById("tab-" + name).classList.remove("hidden");
       if (name === "formulario") buscarIncidencias();
+      if (name === "cargas") { cargarLotes(); cargarExpedientes(); }
     }
 
     async function apiFetch(url, opts = {}) {
@@ -380,11 +408,17 @@
 
       const res = await apiFetch("/api/sial/upload", { method: "POST", body: fd });
       const data = await res.json();
-      st.textContent = res.ok
-        ? `OK: ${data.filas_importadas} filas importadas (${data.filas_excluidas} excluidas de usuarios externos).`
-        : `Error: ${data.detail}`;
-      st.className = res.ok ? "text-xs text-emerald-700 font-medium" : "text-xs text-red-600 font-medium";
-      if (res.ok) cargarLotes();
+      if (res.ok) {
+        const extra = data.revisiones_restauradas > 0
+          ? ` | ${data.revisiones_restauradas} revisiones previas conservadas.`
+          : "";
+        st.textContent = `OK: ${data.filas_importadas} filas importadas (${data.filas_excluidas} excluidas)${extra}`;
+        st.className = "text-xs text-emerald-700 font-medium";
+        cargarLotes();
+      } else {
+        st.textContent = `Error: ${data.detail}`;
+        st.className = "text-xs text-red-600 font-medium";
+      }
     };
 
     document.getElementById("formExp").onsubmit = async (e) => {
@@ -402,6 +436,7 @@
         ? `OK [${data.formato_detectado}]: ${data.agentes_cargados} agentes en ${data.numero_expediente}`
         : `Error: ${data.detail}`;
       st.className = res.ok ? "text-xs text-emerald-700 font-medium" : "text-xs text-red-600 font-medium";
+      if (res.ok) cargarExpedientes();
     };
 
     async function cargarLotes() {
@@ -413,13 +448,59 @@
           <td class="p-2 border">${l.tipo_corte}</td>
           <td class="p-2 border">${l.nombre_archivo}</td>
           <td class="p-2 border">${l.total_filas.toLocaleString()}</td>
+          <td class="p-2 border">
+            <span class="text-emerald-700 font-semibold">${l.verificados} Verif.</span> /
+            <span class="text-amber-700">${l.observados} Obs.</span>
+          </td>
           <td class="p-2 border">${l.usuario_carga}</td>
           <td class="p-2 border">${new Date(l.fecha_carga).toLocaleString()}</td>
           <td class="p-2 border">
             <button onclick="descargarLimpio('${l.periodo}','${l.tipo_corte}')" class="text-blue-700 underline">Descargar .xlsx</button>
           </td>
+          <td class="p-2 border text-center">
+            <button onclick="eliminarLote(${l.id_lote}, '${l.periodo}', '${l.tipo_corte}')" class="text-red-600 hover:underline font-medium">
+              Eliminar
+            </button>
+          </td>
         </tr>
       `).join("");
+    }
+
+    async function eliminarLote(idLote, periodo, corte) {
+      if (!confirm(`¿Seguro que querés eliminar el lote SIAL ${periodo} (${corte}) y todas sus incidencias? Esta acción no se puede deshacer.`)) return;
+      const res = await apiFetch(`/api/sial/lotes/${idLote}`, { method: "DELETE" });
+      if (res.ok) cargarLotes();
+      else alert("No se pudo eliminar el lote.");
+    }
+
+    async function cargarExpedientes() {
+      const res = await apiFetch("/api/expedientes");
+      const exps = await res.json();
+      document.getElementById("tablaExpedientes").innerHTML = exps.map(e => `
+        <tr class="hover:bg-slate-50">
+          <td class="p-2 border font-medium">${e.periodo}</td>
+          <td class="p-2 border font-mono">${e.numero_expediente}</td>
+          <td class="p-2 border">${e.tipo_formato}</td>
+          <td class="p-2 border">${e.nombre_reparticion || "-"}</td>
+          <td class="p-2 border text-right">${e.cantidad_agentes}</td>
+          <td class="p-2 border text-right">${Number(e.total_valor).toLocaleString()}</td>
+          <td class="p-2 border">${new Date(e.fecha_carga).toLocaleString()}</td>
+          <td class="p-2 border text-center">
+            <button onclick="eliminarExpediente('${e.periodo}', '${e.numero_expediente.replace(/'/g, "")}')" class="text-red-600 hover:underline font-medium">
+              Eliminar
+            </button>
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function eliminarExpediente(periodo, numExp) {
+      if (!confirm(`¿Eliminar el expediente "${numExp}" del período ${periodo}?`)) return;
+      const res = await apiFetch(`/api/expedientes?periodo=${encodeURIComponent(periodo)}&numero_expediente=${encodeURIComponent(numExp)}`, {
+        method: "DELETE"
+      });
+      if (res.ok) cargarExpedientes();
+      else alert("No se pudo eliminar el expediente.");
     }
 
     async function descargarLimpio(periodo, corte) {
@@ -443,184 +524,4 @@
         tipo_corte: document.getElementById("fCorte").value,
         cuil: document.getElementById("fCuil").value,
         expediente: document.getElementById("fExp").value,
-        formulario_control: document.getElementById("fPunto").value,
-        estado_revision: document.getElementById("fEstado").value,
-        limit: 100
-      });
-      const res = await apiFetch("/api/sial/incidencias?" + q.toString());
-      const data = await res.json();
-      document.getElementById("incTotalLabel").textContent = `Total encontrado: ${data.total.toLocaleString()} filas (mostrando primeras 100)`;
-
-      const rowColors = {
-        "Verificado": "bg-emerald-50/70",
-        "Observado": "bg-amber-50/80",
-        "Pendiente": "hover:bg-slate-50"
-      };
-
-      document.getElementById("tablaIncidencias").innerHTML = data.items.map(r => `
-        <tr class="${rowColors[r.estado_revision] || ""}">
-          <td class="p-2 border">${r.id_rh}</td>
-          <td class="p-2 border font-mono">${r.cuil}</td>
-          <td class="p-2 border">${r.nombre}</td>
-          <td class="p-2 border">${r.concepto_nomina}</td>
-          <td class="p-2 border text-right">${r.valor}</td>
-          <td class="p-2 border text-blue-700 underline cursor-pointer" title="Clic para seleccionar este expediente"
-              onclick="seleccionarExpediente('${(r.id_doc_respaldatoria || "").replace(/'/g, "")}')">
-            ${r.id_doc_respaldatoria || ""}
-          </td>
-          <td class="p-2 border">
-            <select onchange="guardarFila(${r.id_registro}, this.value, null, null)" class="border rounded px-1 py-0.5 bg-white">
-              <option value="" ${!r.formulario_control ? "selected" : ""}>-</option>
-              <option value="Salida" ${r.formulario_control === "Salida" ? "selected" : ""}>Salida</option>
-              <option value="Planta" ${r.formulario_control === "Planta" ? "selected" : ""}>Planta</option>
-              <option value="Báscula" ${r.formulario_control === "Báscula" ? "selected" : ""}>Báscula</option>
-            </select>
-          </td>
-          <td class="p-2 border">
-            <select onchange="guardarFila(${r.id_registro}, null, this.value, null)" class="border rounded px-1 py-0.5 bg-white font-medium">
-              <option value="Pendiente" ${r.estado_revision === "Pendiente" ? "selected" : ""}>Pendiente</option>
-              <option value="Verificado" ${r.estado_revision === "Verificado" ? "selected" : ""}>Verificado</option>
-              <option value="Observado" ${r.estado_revision === "Observado" ? "selected" : ""}>Observado</option>
-            </select>
-          </td>
-          <td class="p-2 border">
-            <input type="text" value="${(r.comentario || "").replace(/"/g, "&quot;")}"
-              onblur="guardarFila(${r.id_registro}, null, null, this.value)"
-              class="border rounded px-1.5 py-0.5 w-44 bg-white" />
-          </td>
-        </tr>
-      `).join("");
-    }
-
-    async function guardarFila(id, punto, estado, comentario) {
-      const payload = {};
-      if (punto !== null) payload.formulario_control = punto;
-      if (estado !== null) payload.estado_revision = estado;
-      if (comentario !== null) payload.comentario = comentario;
-      await apiFetch(`/api/sial/incidencias/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      if (estado !== null) buscarIncidencias();
-    }
-
-    async function aplicarMasivo() {
-      const exp = document.getElementById("mExp").value.trim();
-      if (!exp) {
-        alert("Ingresá o hacé clic sobre una Doc. Respaldatoria primero.");
-        return;
-      }
-      const st = document.getElementById("masivoStatus");
-      st.textContent = "Actualizando lote...";
-
-      const res = await apiFetch("/api/sial/incidencias/masivo", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          periodo: document.getElementById("fPeriodo").value,
-          tipo_corte: document.getElementById("fCorte").value || null,
-          expediente: exp,
-          formulario_control: document.getElementById("mPunto").value || null,
-          estado_revision: document.getElementById("mEstado").value || null,
-          comentario: document.getElementById("mComentario").value || null
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        st.textContent = `Error: ${data.detail}`;
-        return;
-      }
-      st.textContent = `Listo: ${data.actualizados} registros actualizados.`;
-      buscarIncidencias();
-    }
-
-    async function aprobarExpedienteDesdeCruce() {
-      const periodo = document.getElementById("cPeriodo").value;
-      const exp = document.getElementById("cExp").value.trim();
-      if (!exp) {
-        alert("Ingresá el N° de Expediente en el filtro para aprobarlo en bloque.");
-        return;
-      }
-      if (!confirm(`¿Marcar como VERIFICADO en el Formulario Online a todos los agentes del expediente "${exp}" en ${periodo}?`)) return;
-
-      const res = await apiFetch("/api/sial/incidencias/masivo", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          periodo: periodo,
-          expediente: exp,
-          estado_revision: "Verificado"
-        })
-      });
-      const data = await res.json();
-      alert(res.ok ? `Se marcaron ${data.actualizados} registros como Verificado.` : `Error: ${data.detail}`);
-    }
-
-    async function ejecutarCruce() {
-      const q = new URLSearchParams({
-        periodo: document.getElementById("cPeriodo").value,
-        expediente: document.getElementById("cExp").value,
-        estado_cruce: document.getElementById("cEstado").value
-      });
-      const res = await apiFetch("/api/cruces?" + q.toString());
-      const data = await res.json();
-
-      const badges = {
-        "COINCIDE EXACTO": "bg-emerald-50 border-emerald-200 text-emerald-800",
-        "DIFERENCIA DE VALOR": "bg-amber-50 border-amber-200 text-amber-800",
-        "EN SIAL / FALTA EN EXPEDIENTE": "bg-rose-50 border-rose-200 text-rose-800",
-        "EN EXPEDIENTE / FALTA EN SIAL": "bg-purple-50 border-purple-200 text-purple-800"
-      };
-
-      document.getElementById("cruceResumen").innerHTML = Object.entries(data.resumen).map(([k, v]) => `
-        <div class="p-3 rounded-lg border ${badges[k] || "bg-white"}">
-          <div class="text-xs font-semibold">${k}</div>
-          <div class="text-xl font-bold">${v}</div>
-        </div>
-      `).join("");
-
-      document.getElementById("tablaCruces").innerHTML = data.items.map(r => `
-        <tr class="hover:bg-slate-50">
-          <td class="p-2 border font-semibold">${r.estado_cruce}</td>
-          <td class="p-2 border font-mono">${r.cuil}</td>
-          <td class="p-2 border">${r.nombre}</td>
-          <td class="p-2 border">${r.expediente_sial || r.expediente_respaldo || ""}</td>
-          <td class="p-2 border text-right">${r.valor_sial ?? "-"}</td>
-          <td class="p-2 border text-right">${r.valor_expediente ?? "-"}</td>
-          <td class="p-2 border text-right font-bold ${r.diferencia != 0 ? "text-red-600" : ""}">${r.diferencia}</td>
-        </tr>
-      `).join("");
-    }
-
-    async function descargarExcelCruce() {
-      const periodo = document.getElementById("cPeriodo").value;
-      const exp = document.getElementById("cExp").value;
-      if (!exp) { alert("Ingresá un número de expediente para generar el Excel cruzado."); return; }
-      const res = await apiFetch(`/api/exportar/cruce-excel?periodo=${periodo}&expediente=${encodeURIComponent(exp)}`);
-      const blob = await res.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `Cruce_${exp}_${periodo}.xlsx`;
-      a.click();
-    }
-
-    document.getElementById("formUsuario").onsubmit = async (e) => {
-      e.preventDefault();
-      const res = await apiFetch("/api/usuarios", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          nombre_completo: document.getElementById("uNombre").value,
-          usuario_login: document.getElementById("uLogin").value,
-          password: document.getElementById("uPass").value,
-          rol: document.getElementById("uRol").value
-        })
-      });
-      alert(res.ok ? "Usuario creado correctamente" : "Error al crear usuario");
-    };
-
-    init();
-  </script>
-</body>
-</html>
+        formulario_control: document.getElementById("

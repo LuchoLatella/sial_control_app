@@ -21,7 +21,7 @@ from app.parsers import limpiar_csv_sial, parsear_respaldatoria_excel, COLUMNAS_
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://sial_admin:SialControl2026!@db:5432/sial_control")
 JWT_SECRET = os.getenv("JWT_SECRET", "ClaveSecretaSial2026CambiarEnProd")
 
-app = FastAPI(title="SIAL Control & Cruce de Expedientes API", version="1.2.0")
+app = FastAPI(title="SIAL Control & Cruce de Expedientes API", version="1.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -180,9 +180,38 @@ async def subir_csv_sial(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error al procesar el CSV del SIAL: {e}")
 
+    revisiones_previas = {}
+
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         if reemplazar_existente:
+            # 1. Rescatar marcas de auditoría previas antes de reemplazar el lote
+            cur.execute("""
+                SELECT s.id_rh, s.rol, s.cuil, s.id_sinonimo, s.concepto_nomina,
+                       TO_CHAR(s.mes_imputacion, 'YYYY-MM-DD') AS mes_imp,
+                       COALESCE(s.id_doc_respaldatoria, '') AS doc_resp,
+                       s.formulario_control, s.estado_revision, s.comentario,
+                       s.id_usuario_revision, s.fecha_revision
+                FROM incidencias_sial s
+                JOIN lotes_liquidacion l ON s.id_lote = l.id_lote
+                WHERE l.periodo = %s AND l.tipo_corte = %s
+                  AND (s.formulario_control IS NOT NULL
+                       OR s.estado_revision <> 'Pendiente'
+                       OR s.id_usuario_revision IS NOT NULL)
+            """, (periodo, tipo_corte))
+            for prev in cur.fetchall():
+                clave = (
+                    prev["id_rh"],
+                    int(prev["rol"]),
+                    prev["cuil"],
+                    int(prev["id_sinonimo"]),
+                    prev["concepto_nomina"],
+                    prev["mes_imp"],
+                    prev["doc_resp"],
+                )
+                revisiones_previas[clave] = prev
+
             cur.execute("DELETE FROM lotes_liquidacion WHERE periodo = %s AND tipo_corte = %s", (periodo, tipo_corte))
+
         try:
             cur.execute(
                 """INSERT INTO lotes_liquidacion (periodo, tipo_corte, nombre_archivo, total_filas, id_usuario_carga)
@@ -191,13 +220,38 @@ async def subir_csv_sial(
             )
         except psycopg2.IntegrityError:
             conn.rollback()
-            raise HTTPException(status_code=409, detail=f"Ya existe una carga para {periodo} ({tipo_corte}). Marcá 'Reemplazar' si querés pisarla.")
+            raise HTTPException(status_code=409, detail=f"Ya existe una carga para {periodo} ({tipo_corte}). Marcá 'Reemplazar' si querés actualizarla conservando tus revisiones.")
 
         id_lote = cur.fetchone()["id_lote"]
+        revisiones_restauradas = 0
 
         buf = StringIO()
         writer = csv.writer(buf, delimiter="\t", quoting=csv.QUOTE_MINIMAL)
         for row in df.itertuples(index=False):
+            clave = (
+                str(row[0]),
+                int(row[1]),
+                str(row[3]),
+                int(row[5]),
+                str(row[6]),
+                str(row[9]),
+                str(row[11] or ""),
+            )
+            prev = revisiones_previas.get(clave)
+            if prev:
+                revisiones_restauradas += 1
+                form_ctrl = prev["formulario_control"] or "\\N"
+                est_rev = prev["estado_revision"] or "Pendiente"
+                coment = prev["comentario"] if prev["comentario"] is not None else (row[21] or "")
+                usr_rev = prev["id_usuario_revision"] or "\\N"
+                fec_rev = prev["fecha_revision"].strftime("%Y-%m-%d %H:%M:%S") if prev["fecha_revision"] else "\\N"
+            else:
+                form_ctrl = "\\N"
+                est_rev = "Pendiente"
+                coment = row[21] or ""
+                usr_rev = "\\N"
+                fec_rev = "\\N"
+
             writer.writerow([
                 id_lote,
                 row[0], row[1], row[2], row[3], row[4], row[5],
@@ -205,7 +259,8 @@ async def subir_csv_sial(
                 row[11] or "\\N", row[12] or "\\N", row[13] or "\\N",
                 row[14] or "\\N", row[15] or "\\N", row[16],
                 row[17] or "\\N", row[18], row[19] or "\\N",
-                row[20] or "\\N", row[21] or ""
+                row[20] or "\\N", coment,
+                form_ctrl, est_rev, usr_rev, fec_rev
             ])
         buf.seek(0)
         cur.copy_from(
@@ -219,7 +274,8 @@ async def subir_csv_sial(
                 "mes_pago", "id_doc_respaldatoria", "id_usuario_aplicacion",
                 "nombre_usuario_aplicacion", "ultima_actualizacion", "codigo_cargo",
                 "horas_del_rol", "id_rol_aplicacion", "id_unidad_org", "unidad_org",
-                "id_motivo_cambio", "comentario"
+                "id_motivo_cambio", "comentario",
+                "formulario_control", "estado_revision", "id_usuario_revision", "fecha_revision"
             )
         )
         conn.commit()
@@ -227,7 +283,8 @@ async def subir_csv_sial(
         "mensaje": "Archivo SIAL limpiado e importado correctamente",
         "id_lote": id_lote,
         "filas_importadas": len(df),
-        "filas_excluidas": filas_excluidas
+        "filas_excluidas": filas_excluidas,
+        "revisiones_restauradas": revisiones_restauradas
     }
 
 
@@ -235,12 +292,28 @@ async def subir_csv_sial(
 def listar_lotes(user=Depends(get_current_user)):
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""
-            SELECT l.*, u.nombre_completo AS usuario_carga
+            SELECT l.*, u.nombre_completo AS usuario_carga,
+                   COUNT(s.id_registro) FILTER (WHERE s.estado_revision = 'Verificado') AS verificados,
+                   COUNT(s.id_registro) FILTER (WHERE s.estado_revision = 'Observado') AS observados
             FROM lotes_liquidacion l
             JOIN usuarios u ON l.id_usuario_carga = u.id_usuario
+            LEFT JOIN incidencias_sial s ON s.id_lote = l.id_lote
+            GROUP BY l.id_lote, u.nombre_completo
             ORDER BY l.periodo DESC, l.tipo_corte DESC
         """)
         return cur.fetchall()
+
+
+@app.delete("/api/sial/lotes/{id_lote}")
+def eliminar_lote(id_lote: int, user=Depends(get_current_user)):
+    if user["rol"] not in ("Administrador", "Supervisor"):
+        raise HTTPException(status_code=403, detail="Solo Administrador o Supervisor pueden eliminar lotes")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM lotes_liquidacion WHERE id_lote = %s", (id_lote,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Lote no encontrado")
+        conn.commit()
+        return {"ok": True}
 
 
 @app.get("/api/sial/incidencias")
@@ -359,6 +432,37 @@ def actualizar_incidencia(id_registro: int, body: IncidenciaUpdate, user=Depends
             raise HTTPException(status_code=404, detail="Registro no encontrado")
         conn.commit()
         return row
+
+
+@app.get("/api/expedientes")
+def listar_expedientes(user=Depends(get_current_user)):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            SELECT e.periodo, e.tipo_formato, e.numero_expediente,
+                   MAX(e.nombre_reparticion) AS nombre_reparticion,
+                   COUNT(*) AS cantidad_agentes,
+                   SUM(e.valor_autorizado) AS total_valor,
+                   u.nombre_completo AS usuario_carga,
+                   MAX(e.fecha_carga) AS fecha_carga
+            FROM expedientes_respaldo e
+            JOIN usuarios u ON e.id_usuario_carga = u.id_usuario
+            GROUP BY e.periodo, e.tipo_formato, e.numero_expediente, u.nombre_completo
+            ORDER BY e.periodo DESC, MAX(e.fecha_carga) DESC
+        """)
+        return cur.fetchall()
+
+
+@app.delete("/api/expedientes")
+def eliminar_expediente(periodo: str, numero_expediente: str, user=Depends(get_current_user)):
+    if user["rol"] not in ("Administrador", "Supervisor"):
+        raise HTTPException(status_code=403, detail="Solo Administrador o Supervisor pueden eliminar expedientes")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM expedientes_respaldo WHERE periodo = %s AND numero_expediente = %s",
+            (periodo, numero_expediente)
+        )
+        conn.commit()
+        return {"ok": True}
 
 
 @app.post("/api/expedientes/upload")
