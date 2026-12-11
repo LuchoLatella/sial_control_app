@@ -51,10 +51,9 @@
       <!-- TAB 1: CARGAS -->
       <section id="tab-cargas" class="tab-panel space-y-6">
         <div class="grid md:grid-cols-2 gap-6">
-          <!-- Subir CSV SIAL -->
           <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <h2 class="font-bold text-base mb-1">Importar Salida Cruda SIAL (.csv)</h2>
-            <p class="text-xs text-slate-500 mb-4">Limpia automáticamente columnas sobrantes, permuta D↔E y guarda el lote en PostgreSQL.</p>
+            <p class="text-xs text-slate-500 mb-4">Limpia automáticamente columnas sobrantes, excluye usuarios externos, permuta D↔E y guarda el lote.</p>
             <form id="formSial" class="space-y-3">
               <div class="grid grid-cols-2 gap-3">
                 <div>
@@ -84,7 +83,6 @@
             </form>
           </div>
 
-          <!-- Subir Expediente -->
           <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <h2 class="font-bold text-base mb-1">Importar Respaldatoria / Expediente (.xlsx)</h2>
             <p class="text-xs text-slate-500 mb-4">Detecta automáticamente formato Salud (3 col.) o Administrativos / Anexo 1 GDE (5 col.).</p>
@@ -111,7 +109,6 @@
           </div>
         </div>
 
-        <!-- Historial de Lotes -->
         <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
           <div class="flex justify-between items-center mb-3">
             <h3 class="font-bold text-sm">Lotes SIAL Almacenados en Servidor</h3>
@@ -138,6 +135,7 @@
 
       <!-- TAB 2: FORMULARIO ONLINE -->
       <section id="tab-formulario" class="tab-panel hidden space-y-4">
+        <!-- Filtros de búsqueda -->
         <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex flex-wrap gap-3 items-end">
           <div>
             <label class="block text-xs font-medium mb-1">Período</label>
@@ -154,11 +152,11 @@
           </div>
           <div>
             <label class="block text-xs font-medium mb-1">CUIL</label>
-            <input id="fCuil" type="text" placeholder="20-..." class="border rounded px-2.5 py-1.5 text-xs" />
+            <input id="fCuil" type="text" placeholder="20-..." class="border rounded px-2.5 py-1.5 text-xs w-32" />
           </div>
           <div>
-            <label class="block text-xs font-medium mb-1">Expediente / Doc.</label>
-            <input id="fExp" type="text" placeholder="EX/..." class="border rounded px-2.5 py-1.5 text-xs" />
+            <label class="block text-xs font-medium mb-1">Doc. Respaldatoria / Exp.</label>
+            <input id="fExp" type="text" placeholder="EX/08018761..." class="border rounded px-2.5 py-1.5 text-xs w-44" />
           </div>
           <div>
             <label class="block text-xs font-medium mb-1">Punto Control</label>
@@ -169,12 +167,59 @@
               <option value="Báscula">Báscula</option>
             </select>
           </div>
-          <button onclick="buscarIncidencias()" class="bg-blue-700 text-white text-xs px-4 py-2 rounded-lg font-medium">Filtrar</button>
+          <div>
+            <label class="block text-xs font-medium mb-1">Estado Revisión</label>
+            <select id="fEstado" class="border rounded px-2.5 py-1.5 text-xs font-medium">
+              <option value="">Todos</option>
+              <option value="Pendiente">Pendiente</option>
+              <option value="Verificado">Verificado</option>
+              <option value="Observado">Observado</option>
+            </select>
+          </div>
+          <button onclick="buscarIncidencias()" class="bg-blue-700 hover:bg-blue-800 text-white text-xs px-4 py-2 rounded-lg font-medium">
+            Filtrar
+          </button>
+        </div>
+
+        <!-- Barra de Acción Masiva por Doc. Respaldatoria -->
+        <div class="bg-emerald-50 p-4 rounded-xl border border-emerald-200 flex flex-wrap gap-3 items-end">
+          <div>
+            <label class="block text-xs font-semibold text-emerald-900 mb-1">
+              Marcar en bloque por Doc. Respaldatoria (clic en un expediente de la tabla para copiarlo)
+            </label>
+            <input id="mExp" type="text" placeholder="Ej: EE/08018761/SSGCOM/2026" class="border border-emerald-300 bg-white rounded px-2.5 py-1.5 text-xs w-64" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-emerald-900 mb-1">Asignar Punto Control</label>
+            <select id="mPunto" class="border border-emerald-300 bg-white rounded px-2.5 py-1.5 text-xs">
+              <option value="">(Sin cambios)</option>
+              <option value="Salida">Salida</option>
+              <option value="Planta">Planta</option>
+              <option value="Báscula">Báscula</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-emerald-900 mb-1">Asignar Estado</label>
+            <select id="mEstado" class="border border-emerald-300 bg-white rounded px-2.5 py-1.5 text-xs font-medium">
+              <option value="Verificado" selected>Verificado</option>
+              <option value="Pendiente">Pendiente</option>
+              <option value="Observado">Observado</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-emerald-900 mb-1">Comentario en bloque (opcional)</label>
+            <input id="mComentario" type="text" placeholder="Control OK según respaldo" class="border border-emerald-300 bg-white rounded px-2.5 py-1.5 text-xs w-48" />
+          </div>
+          <button onclick="aplicarMasivo()" class="bg-emerald-700 hover:bg-emerald-800 text-white text-xs px-4 py-2 rounded-lg font-medium">
+            Aplicar a todos los del Expediente
+          </button>
+          <span id="masivoStatus" class="text-xs font-semibold text-emerald-900"></span>
         </div>
 
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-x-auto">
           <div class="p-3 border-b text-xs text-slate-600 flex justify-between">
             <span id="incTotalLabel">Mostrando 0 registros</span>
+            <span class="text-slate-400">Tip: Hacé clic sobre cualquier Doc. Respaldatoria para seleccionarla arriba</span>
           </div>
           <table class="w-full text-xs text-left border-collapse">
             <thead class="bg-slate-100 text-slate-700">
@@ -183,7 +228,7 @@
                 <th class="p-2 border">CUIL</th>
                 <th class="p-2 border">Nombre</th>
                 <th class="p-2 border">Concepto</th>
-                <th class="p-2 border">Valor</th>
+                <th class="p-2 border text-right">Valor</th>
                 <th class="p-2 border">Doc. Respaldatoria</th>
                 <th class="p-2 border">Punto Control</th>
                 <th class="p-2 border">Estado</th>
@@ -216,9 +261,14 @@
               <option value="EN EXPEDIENTE / FALTA EN SIAL">EN EXPEDIENTE / FALTA EN SIAL</option>
             </select>
           </div>
-          <button onclick="ejecutarCruce()" class="bg-blue-700 text-white text-xs px-4 py-2 rounded-lg font-medium">Consultar Cruce</button>
-          <button onclick="descargarExcelCruce()" class="bg-emerald-700 text-white text-xs px-4 py-2 rounded-lg font-medium">
-            Descargar Excel con Fórmulas (carga + respaldatoria)
+          <button onclick="ejecutarCruce()" class="bg-blue-700 hover:bg-blue-800 text-white text-xs px-4 py-2 rounded-lg font-medium">
+            Consultar Cruce
+          </button>
+          <button onclick="aprobarExpedienteDesdeCruce()" class="bg-indigo-700 hover:bg-indigo-800 text-white text-xs px-4 py-2 rounded-lg font-medium">
+            Marcar Expediente como Verificado en Formulario
+          </button>
+          <button onclick="descargarExcelCruce()" class="bg-emerald-700 hover:bg-emerald-800 text-white text-xs px-4 py-2 rounded-lg font-medium">
+            Descargar Excel con Fórmulas
           </button>
         </div>
 
@@ -330,7 +380,9 @@
 
       const res = await apiFetch("/api/sial/upload", { method: "POST", body: fd });
       const data = await res.json();
-      st.textContent = res.ok ? `OK: ${data.filas_importadas} filas importadas.` : `Error: ${data.detail}`;
+      st.textContent = res.ok
+        ? `OK: ${data.filas_importadas} filas importadas (${data.filas_excluidas} excluidas de usuarios externos).`
+        : `Error: ${data.detail}`;
       st.className = res.ok ? "text-xs text-emerald-700 font-medium" : "text-xs text-red-600 font-medium";
       if (res.ok) cargarLotes();
     };
@@ -379,6 +431,12 @@
       a.click();
     }
 
+    function seleccionarExpediente(doc) {
+      if (!doc) return;
+      document.getElementById("mExp").value = doc;
+      document.getElementById("fExp").value = doc;
+    }
+
     async function buscarIncidencias() {
       const q = new URLSearchParams({
         periodo: document.getElementById("fPeriodo").value,
@@ -386,21 +444,32 @@
         cuil: document.getElementById("fCuil").value,
         expediente: document.getElementById("fExp").value,
         formulario_control: document.getElementById("fPunto").value,
+        estado_revision: document.getElementById("fEstado").value,
         limit: 100
       });
       const res = await apiFetch("/api/sial/incidencias?" + q.toString());
       const data = await res.json();
       document.getElementById("incTotalLabel").textContent = `Total encontrado: ${data.total.toLocaleString()} filas (mostrando primeras 100)`;
+
+      const rowColors = {
+        "Verificado": "bg-emerald-50/70",
+        "Observado": "bg-amber-50/80",
+        "Pendiente": "hover:bg-slate-50"
+      };
+
       document.getElementById("tablaIncidencias").innerHTML = data.items.map(r => `
-        <tr class="hover:bg-slate-50">
+        <tr class="${rowColors[r.estado_revision] || ""}">
           <td class="p-2 border">${r.id_rh}</td>
           <td class="p-2 border font-mono">${r.cuil}</td>
           <td class="p-2 border">${r.nombre}</td>
           <td class="p-2 border">${r.concepto_nomina}</td>
           <td class="p-2 border text-right">${r.valor}</td>
-          <td class="p-2 border">${r.id_doc_respaldatoria || ""}</td>
+          <td class="p-2 border text-blue-700 underline cursor-pointer" title="Clic para seleccionar este expediente"
+              onclick="seleccionarExpediente('${(r.id_doc_respaldatoria || "").replace(/'/g, "")}')">
+            ${r.id_doc_respaldatoria || ""}
+          </td>
           <td class="p-2 border">
-            <select onchange="guardarFila(${r.id_registro}, this.value, null, null)" class="border rounded px-1 py-0.5">
+            <select onchange="guardarFila(${r.id_registro}, this.value, null, null)" class="border rounded px-1 py-0.5 bg-white">
               <option value="" ${!r.formulario_control ? "selected" : ""}>-</option>
               <option value="Salida" ${r.formulario_control === "Salida" ? "selected" : ""}>Salida</option>
               <option value="Planta" ${r.formulario_control === "Planta" ? "selected" : ""}>Planta</option>
@@ -408,7 +477,7 @@
             </select>
           </td>
           <td class="p-2 border">
-            <select onchange="guardarFila(${r.id_registro}, null, this.value, null)" class="border rounded px-1 py-0.5">
+            <select onchange="guardarFila(${r.id_registro}, null, this.value, null)" class="border rounded px-1 py-0.5 bg-white font-medium">
               <option value="Pendiente" ${r.estado_revision === "Pendiente" ? "selected" : ""}>Pendiente</option>
               <option value="Verificado" ${r.estado_revision === "Verificado" ? "selected" : ""}>Verificado</option>
               <option value="Observado" ${r.estado_revision === "Observado" ? "selected" : ""}>Observado</option>
@@ -417,7 +486,7 @@
           <td class="p-2 border">
             <input type="text" value="${(r.comentario || "").replace(/"/g, "&quot;")}"
               onblur="guardarFila(${r.id_registro}, null, null, this.value)"
-              class="border rounded px-1.5 py-0.5 w-44" />
+              class="border rounded px-1.5 py-0.5 w-44 bg-white" />
           </td>
         </tr>
       `).join("");
@@ -433,6 +502,59 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
+      if (estado !== null) buscarIncidencias();
+    }
+
+    async function aplicarMasivo() {
+      const exp = document.getElementById("mExp").value.trim();
+      if (!exp) {
+        alert("Ingresá o hacé clic sobre una Doc. Respaldatoria primero.");
+        return;
+      }
+      const st = document.getElementById("masivoStatus");
+      st.textContent = "Actualizando lote...";
+
+      const res = await apiFetch("/api/sial/incidencias/masivo", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          periodo: document.getElementById("fPeriodo").value,
+          tipo_corte: document.getElementById("fCorte").value || null,
+          expediente: exp,
+          formulario_control: document.getElementById("mPunto").value || null,
+          estado_revision: document.getElementById("mEstado").value || null,
+          comentario: document.getElementById("mComentario").value || null
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        st.textContent = `Error: ${data.detail}`;
+        return;
+      }
+      st.textContent = `Listo: ${data.actualizados} registros actualizados.`;
+      buscarIncidencias();
+    }
+
+    async function aprobarExpedienteDesdeCruce() {
+      const periodo = document.getElementById("cPeriodo").value;
+      const exp = document.getElementById("cExp").value.trim();
+      if (!exp) {
+        alert("Ingresá el N° de Expediente en el filtro para aprobarlo en bloque.");
+        return;
+      }
+      if (!confirm(`¿Marcar como VERIFICADO en el Formulario Online a todos los agentes del expediente "${exp}" en ${periodo}?`)) return;
+
+      const res = await apiFetch("/api/sial/incidencias/masivo", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          periodo: periodo,
+          expediente: exp,
+          estado_revision: "Verificado"
+        })
+      });
+      const data = await res.json();
+      alert(res.ok ? `Se marcaron ${data.actualizados} registros como Verificado.` : `Error: ${data.detail}`);
     }
 
     async function ejecutarCruce() {
