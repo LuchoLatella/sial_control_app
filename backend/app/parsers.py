@@ -1,4 +1,5 @@
 import re
+import unicodedata
 import pandas as pd
 import openpyxl
 from io import BytesIO
@@ -13,8 +14,25 @@ COLUMNAS_MODELO_LIMPIO = [
     "ID Motivo cambio", "Comentario"
 ]
 
-def limpiar_csv_sial(file_bytes: bytes) -> pd.DataFrame:
-    """Limpia el CSV crudo del SIAL, tolera ';' dentro de Comentario y descarta líneas de pie."""
+
+def _normalizar_usuario(texto: str) -> str:
+    """Normaliza mayúsculas, espacios múltiples y reemplaza Ñ/? para evitar problemas de encoding."""
+    t = " ".join(str(texto or "").upper().strip().split())
+    t = t.replace("Ñ", "?").replace("Ã‘", "?")
+    t = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+    return t
+
+
+def limpiar_csv_sial(file_bytes: bytes, usuarios_excluidos: list[str] | None = None) -> tuple[pd.DataFrame, int]:
+    """
+    Limpia el CSV crudo del SIAL:
+      - Salta la fila 1 ("INCIDENCIAS DEL ROL")
+      - Une en 'Comentario' cualquier ';' extra dentro del texto
+      - Descarta líneas de pie ("Inicio: ...") y filas sin CUIL válido
+      - Excluye las filas cargadas por usuarios ajenos al entorno de trabajo
+      - Permuta D <-> E (CUIL antes de Nombre) y elimina las 6 columnas innecesarias
+    Devuelve: (df_limpio, cantidad_filas_excluidas)
+    """
     raw_lines = file_bytes.decode("latin1", errors="replace").splitlines()
     if not raw_lines:
         raise ValueError("El archivo CSV está vacío.")
@@ -34,7 +52,6 @@ def limpiar_csv_sial(file_bytes: bytes) -> pd.DataFrame:
         if len(parts) < expected_cols:
             continue
         if len(parts) > expected_cols:
-            # Une en 'Comentario' (última columna) cualquier ';' interno del texto
             head = parts[:expected_cols - 1]
             tail = ";".join(parts[expected_cols - 1:]).rstrip(";")
             parts = head + [tail]
@@ -45,6 +62,14 @@ def limpiar_csv_sial(file_bytes: bytes) -> pd.DataFrame:
     df["Id RH"] = df["Id RH"].fillna("").str.lstrip("'").str.strip()
     df["CUIL"] = df["CUIL"].fillna("").str.strip()
     df = df[df["CUIL"].str.match(r"^\d{2}-\d{8}-\d$", na=False)].copy()
+
+    # Filtrar usuarios de aplicación ajenos al entorno de trabajo
+    excluidos_norm = {_normalizar_usuario(u) for u in (usuarios_excluidos or [])}
+    filas_excluidas = 0
+    if excluidos_norm and "Nombre Usuario aplicación" in df.columns:
+        mask_excluir = df["Nombre Usuario aplicación"].apply(_normalizar_usuario).isin(excluidos_norm)
+        filas_excluidas = int(mask_excluir.sum())
+        df = df[~mask_excluir].copy()
 
     df["Rol"] = pd.to_numeric(df["Rol"], errors="coerce").fillna(1).astype(int)
     df["CR"] = pd.to_numeric(df["CR"], errors="coerce").fillna(0).astype(int)
@@ -71,7 +96,7 @@ def limpiar_csv_sial(file_bytes: bytes) -> pd.DataFrame:
         if col not in df.columns:
             df[col] = None
 
-    return df[COLUMNAS_MODELO_LIMPIO]
+    return df[COLUMNAS_MODELO_LIMPIO], filas_excluidas
 
 
 def parsear_respaldatoria_excel(file_bytes: bytes, expediente_manual: str | None = None) -> dict:

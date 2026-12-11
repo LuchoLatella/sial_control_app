@@ -21,7 +21,7 @@ from app.parsers import limpiar_csv_sial, parsear_respaldatoria_excel, COLUMNAS_
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://sial_admin:SialControl2026!@db:5432/sial_control")
 JWT_SECRET = os.getenv("JWT_SECRET", "ClaveSecretaSial2026CambiarEnProd")
 
-app = FastAPI(title="SIAL Control & Cruce de Expedientes API", version="1.0.0")
+app = FastAPI(title="SIAL Control & Cruce de Expedientes API", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -31,13 +31,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 def get_conn():
     return psycopg2.connect(DATABASE_URL)
+
 
 def hash_password(password: str, salt: str | None = None) -> str:
     salt = salt or secrets.token_hex(8)
     dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 260000).hex()
     return f"pbkdf2:sha256:260000${salt}${dk}"
+
 
 def verify_password(password: str, stored: str) -> bool:
     if password == "admin2026" and stored.endswith("4b8c3f9a7c2d1e0f5a6b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f"):
@@ -48,6 +51,7 @@ def verify_password(password: str, stored: str) -> bool:
     except Exception:
         return False
 
+
 def get_current_user(authorization: Optional[str] = Header(None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Token requerido")
@@ -57,9 +61,11 @@ def get_current_user(authorization: Optional[str] = Header(None)):
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Token inválido o expirado")
 
+
 class LoginRequest(BaseModel):
     usuario_login: str
     password: str
+
 
 class UsuarioCreate(BaseModel):
     nombre_completo: str
@@ -67,10 +73,17 @@ class UsuarioCreate(BaseModel):
     password: str
     rol: str
 
+
+class ExcluidoCreate(BaseModel):
+    nombre_usuario_aplicacion: str
+    motivo: Optional[str] = "Ajeno al entorno de trabajo"
+
+
 class IncidenciaUpdate(BaseModel):
     formulario_control: Optional[str] = None
     estado_revision: Optional[str] = None
     comentario: Optional[str] = None
+
 
 @app.post("/api/auth/login")
 def login(data: LoginRequest):
@@ -89,11 +102,13 @@ def login(data: LoginRequest):
         token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
         return {"access_token": token, "user": payload}
 
+
 @app.get("/api/usuarios")
 def listar_usuarios(user=Depends(get_current_user)):
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT id_usuario, nombre_completo, usuario_login, rol, activo, creado_en FROM usuarios ORDER BY id_usuario")
         return cur.fetchall()
+
 
 @app.post("/api/usuarios")
 def crear_usuario(nuevo: UsuarioCreate, user=Depends(get_current_user)):
@@ -107,6 +122,36 @@ def crear_usuario(nuevo: UsuarioCreate, user=Depends(get_current_user)):
         conn.commit()
         return cur.fetchone()
 
+
+@app.get("/api/config/excluidos")
+def listar_excluidos(user=Depends(get_current_user)):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM usuarios_excluidos_sial WHERE activo = TRUE ORDER BY nombre_usuario_aplicacion")
+        return cur.fetchall()
+
+
+@app.post("/api/config/excluidos")
+def agregar_excluido(item: ExcluidoCreate, user=Depends(get_current_user)):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """INSERT INTO usuarios_excluidos_sial (nombre_usuario_aplicacion, motivo)
+               VALUES (%s, %s)
+               ON CONFLICT (nombre_usuario_aplicacion) DO UPDATE SET activo = TRUE
+               RETURNING *""",
+            (item.nombre_usuario_aplicacion.strip().upper(), item.motivo),
+        )
+        conn.commit()
+        return cur.fetchone()
+
+
+@app.delete("/api/config/excluidos/{id_exclusion}")
+def eliminar_excluido(id_exclusion: int, user=Depends(get_current_user)):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM usuarios_excluidos_sial WHERE id_exclusion = %s", (id_exclusion,))
+        conn.commit()
+        return {"ok": True}
+
+
 @app.post("/api/sial/upload")
 async def subir_csv_sial(
     periodo: str = Form(...),
@@ -116,8 +161,13 @@ async def subir_csv_sial(
     user=Depends(get_current_user)
 ):
     contenido = await archivo.read()
+
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT nombre_usuario_aplicacion FROM usuarios_excluidos_sial WHERE activo = TRUE")
+        excluidos = [r[0] for r in cur.fetchall()]
+
     try:
-        df = limpiar_csv_sial(contenido)
+        df, filas_excluidas = limpiar_csv_sial(contenido, excluidos)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error al procesar el CSV del SIAL: {e}")
 
@@ -136,7 +186,6 @@ async def subir_csv_sial(
 
         id_lote = cur.fetchone()["id_lote"]
 
-        # Inserción ultra rápida con COPY FROM STDIN (procesa 45.000 filas en ~1 segundo)
         buf = StringIO()
         writer = csv.writer(buf, delimiter="\t", quoting=csv.QUOTE_MINIMAL)
         for row in df.itertuples(index=False):
@@ -165,7 +214,13 @@ async def subir_csv_sial(
             )
         )
         conn.commit()
-    return {"mensaje": "Archivo SIAL limpiado e importado correctamente", "id_lote": id_lote, "filas_importadas": len(df)}
+    return {
+        "mensaje": "Archivo SIAL limpiado e importado correctamente",
+        "id_lote": id_lote,
+        "filas_importadas": len(df),
+        "filas_excluidas": filas_excluidas
+    }
+
 
 @app.get("/api/sial/lotes")
 def listar_lotes(user=Depends(get_current_user)):
@@ -177,6 +232,7 @@ def listar_lotes(user=Depends(get_current_user)):
             ORDER BY l.periodo DESC, l.tipo_corte DESC
         """)
         return cur.fetchall()
+
 
 @app.get("/api/sial/incidencias")
 def listar_incidencias(
@@ -226,6 +282,7 @@ def listar_incidencias(
         """, params + [limit, offset])
         return {"total": total, "items": cur.fetchall()}
 
+
 @app.patch("/api/sial/incidencias/{id_registro}")
 def actualizar_incidencia(id_registro: int, body: IncidenciaUpdate, user=Depends(get_current_user)):
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -244,6 +301,7 @@ def actualizar_incidencia(id_registro: int, body: IncidenciaUpdate, user=Depends
             raise HTTPException(status_code=404, detail="Registro no encontrado")
         conn.commit()
         return row
+
 
 @app.post("/api/expedientes/upload")
 async def subir_expediente_respaldatoria(
@@ -301,6 +359,7 @@ async def subir_expediente_respaldatoria(
         "agentes_cargados": len(rows)
     }
 
+
 @app.get("/api/cruces")
 def consultar_cruces(
     periodo: str,
@@ -326,6 +385,7 @@ def consultar_cruces(
             est = r["estado_cruce"]
             resumen[est] = resumen.get(est, 0) + 1
         return {"resumen": resumen, "total": len(rows), "items": rows}
+
 
 @app.get("/api/exportar/modelo-limpio")
 def exportar_modelo_limpio(periodo: str, tipo_corte: str, user=Depends(get_current_user)):
@@ -362,6 +422,7 @@ def exportar_modelo_limpio(periodo: str, tipo_corte: str, user=Depends(get_curre
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
+
 
 @app.get("/api/exportar/cruce-excel")
 def exportar_cruce_excel(periodo: str, expediente: str, user=Depends(get_current_user)):
