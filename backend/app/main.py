@@ -1,4 +1,5 @@
 import os
+import re
 import csv
 import hashlib
 import secrets
@@ -18,10 +19,17 @@ from pydantic import BaseModel
 
 from app.parsers import limpiar_csv_sial, parsear_respaldatoria_excel, COLUMNAS_MODELO_LIMPIO
 
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://sial_admin:SialControl2026!@db:5432/sial_control")
-JWT_SECRET = os.getenv("JWT_SECRET", "ClaveSecretaSial2026CambiarEnProd")
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    pg_user = os.getenv("POSTGRES_USER", "sial_admin")
+    pg_pass = os.getenv("POSTGRES_PASSWORD", "SialControl2026!")
+    pg_db = os.getenv("POSTGRES_DB", "sial_control")
+    DATABASE_URL = f"postgresql://{pg_user}:{pg_pass}@db:5432/{pg_db}"
 
-app = FastAPI(title="SIAL Control & Cruce de Expedientes API", version="1.3.0")
+JWT_SECRET = os.getenv("JWT_SECRET", "ClaveSecretaSial2026CambiarEnProd")
+ACCESS_TOKEN_EXPIRE_HOURS = int(os.getenv("ACCESS_TOKEN_EXPIRE_HOURS", "12"))
+
+app = FastAPI(title="SIAL Control & Cruce de Expedientes API", version="1.4.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -43,13 +51,24 @@ def hash_password(password: str, salt: str | None = None) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
-    if password == "admin2026" and stored.endswith("4b8c3f9a7c2d1e0f5a6b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f"):
-        return True
     try:
-        _, _, _, salt, _ = stored.split("$")
+        _, salt, _ = stored.split("$")
         return hash_password(password, salt) == stored
     except Exception:
         return False
+
+
+def validar_complejidad_password(pwd: str):
+    if (
+        len(pwd) < 10
+        or not re.search(r"[A-Z]", pwd)
+        or not re.search(r"[a-z]", pwd)
+        or not re.search(r"\d", pwd)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="La contraseña debe tener al menos 10 caracteres, una mayúscula, una minúscula y un número."
+        )
 
 
 def get_current_user(authorization: Optional[str] = Header(None)):
@@ -72,6 +91,11 @@ class UsuarioCreate(BaseModel):
     usuario_login: str
     password: str
     rol: str
+
+
+class PasswordChange(BaseModel):
+    password_actual: str
+    password_nueva: str
 
 
 class ExcluidoCreate(BaseModel):
@@ -106,7 +130,7 @@ def login(data: LoginRequest):
             "usuario_login": user["usuario_login"],
             "nombre_completo": user["nombre_completo"],
             "rol": user["rol"],
-            "exp": datetime.now(timezone.utc) + timedelta(hours=12),
+            "exp": datetime.now(timezone.utc) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS),
         }
         token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
         return {"access_token": token, "user": payload}
@@ -123,13 +147,34 @@ def listar_usuarios(user=Depends(get_current_user)):
 def crear_usuario(nuevo: UsuarioCreate, user=Depends(get_current_user)):
     if user["rol"] != "Administrador":
         raise HTTPException(status_code=403, detail="Solo el Administrador puede crear usuarios")
+    validar_complejidad_password(nuevo.password)
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        try:
+            cur.execute(
+                "INSERT INTO usuarios (nombre_completo, usuario_login, password_hash, rol) VALUES (%s, %s, %s, %s) RETURNING id_usuario, nombre_completo, usuario_login, rol",
+                (nuevo.nombre_completo.strip(), nuevo.usuario_login.strip(), hash_password(nuevo.password), nuevo.rol),
+            )
+            conn.commit()
+            return cur.fetchone()
+        except psycopg2.IntegrityError:
+            conn.rollback()
+            raise HTTPException(status_code=409, detail="Ese usuario de acceso ya existe.")
+
+
+@app.post("/api/usuarios/cambiar-password")
+def cambiar_password(body: PasswordChange, user=Depends(get_current_user)):
+    validar_complejidad_password(body.password_nueva)
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT password_hash FROM usuarios WHERE id_usuario = %s", (user["id_usuario"],))
+        row = cur.fetchone()
+        if not row or not verify_password(body.password_actual, row["password_hash"]):
+            raise HTTPException(status_code=400, detail="La contraseña actual es incorrecta.")
         cur.execute(
-            "INSERT INTO usuarios (nombre_completo, usuario_login, password_hash, rol) VALUES (%s, %s, %s, %s) RETURNING id_usuario, nombre_completo, usuario_login, rol",
-            (nuevo.nombre_completo, nuevo.usuario_login, hash_password(nuevo.password), nuevo.rol),
+            "UPDATE usuarios SET password_hash = %s WHERE id_usuario = %s",
+            (hash_password(body.password_nueva), user["id_usuario"])
         )
         conn.commit()
-        return cur.fetchone()
+    return {"ok": True, "mensaje": "Contraseña actualizada correctamente."}
 
 
 @app.get("/api/config/excluidos")
@@ -184,7 +229,6 @@ async def subir_csv_sial(
 
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         if reemplazar_existente:
-            # 1. Rescatar marcas de auditoría previas antes de reemplazar el lote
             cur.execute("""
                 SELECT s.id_rh, s.rol, s.cuil, s.id_sinonimo, s.concepto_nomina,
                        TO_CHAR(s.mes_imputacion, 'YYYY-MM-DD') AS mes_imp,
@@ -220,7 +264,7 @@ async def subir_csv_sial(
             )
         except psycopg2.IntegrityError:
             conn.rollback()
-            raise HTTPException(status_code=409, detail=f"Ya existe una carga para {periodo} ({tipo_corte}). Marcá 'Reemplazar' si querés actualizarla conservando tus revisiones.")
+            raise HTTPException(status_code=409, detail=f"Ya existe una carga para {periodo} ({tipo_corte}). Marcá 'Actualizar si ya existe carga' para conservar tus revisiones.")
 
         id_lote = cur.fetchone()["id_lote"]
         revisiones_restauradas = 0
@@ -371,7 +415,6 @@ def listar_incidencias(
 
 @app.patch("/api/sial/incidencias/masivo")
 def actualizar_incidencias_masivo(body: IncidenciaMasivaUpdate, user=Depends(get_current_user)):
-    """Marca en bloque todas las incidencias asociadas a una Doc. Respaldatoria en el período."""
     exp_limpio = body.expediente.strip()
     if len(exp_limpio) < 4:
         raise HTTPException(status_code=400, detail="Ingresá al menos 4 caracteres del número de expediente o doc. respaldatoria.")
@@ -588,7 +631,6 @@ def exportar_modelo_limpio(periodo: str, tipo_corte: str, user=Depends(get_curre
 
 @app.get("/api/exportar/cruce-excel")
 def exportar_cruce_excel(periodo: str, expediente: str, user=Depends(get_current_user)):
-    """Genera el libro Excel con solapas 'carga' y 'respaldatoria' y fórmulas VLOOKUP nativas."""
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         num_central = expediente.split("-")[2] if "-" in expediente and len(expediente.split("-")) > 2 else expediente
         cur.execute("""
